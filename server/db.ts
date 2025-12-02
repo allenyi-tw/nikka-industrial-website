@@ -1,92 +1,103 @@
-import { eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/mysql2";
-import { InsertUser, users } from "../drizzle/schema";
-import { ENV } from './_core/env';
+import mysql from "mysql2/promise";
+import * as schema from "../drizzle/schema";
+import { eq, desc } from "drizzle-orm";
 
-let _db: ReturnType<typeof drizzle> | null = null;
+const connection = mysql.createPool({
+  uri: process.env.DATABASE_URL!,
+});
 
-// Lazily create the drizzle instance so local tooling can run without a DB.
-export async function getDb() {
-  if (!_db && process.env.DATABASE_URL) {
-    try {
-      _db = drizzle(process.env.DATABASE_URL);
-    } catch (error) {
-      console.warn("[Database] Failed to connect:", error);
-      _db = null;
-    }
-  }
-  return _db;
-}
+export const db = drizzle(connection, { schema, mode: "default" });
 
-export async function upsertUser(user: InsertUser): Promise<void> {
-  if (!user.openId) {
-    throw new Error("User openId is required for upsert");
-  }
-
-  const db = await getDb();
-  if (!db) {
-    console.warn("[Database] Cannot upsert user: database not available");
-    return;
-  }
-
-  try {
-    const values: InsertUser = {
-      openId: user.openId,
-    };
-    const updateSet: Record<string, unknown> = {};
-
-    const textFields = ["name", "email", "loginMethod"] as const;
-    type TextField = (typeof textFields)[number];
-
-    const assignNullable = (field: TextField) => {
-      const value = user[field];
-      if (value === undefined) return;
-      const normalized = value ?? null;
-      values[field] = normalized;
-      updateSet[field] = normalized;
-    };
-
-    textFields.forEach(assignNullable);
-
-    if (user.lastSignedIn !== undefined) {
-      values.lastSignedIn = user.lastSignedIn;
-      updateSet.lastSignedIn = user.lastSignedIn;
-    }
-    if (user.role !== undefined) {
-      values.role = user.role;
-      updateSet.role = user.role;
-    } else if (user.openId === ENV.ownerOpenId) {
-      values.role = 'admin';
-      updateSet.role = 'admin';
-    }
-
-    if (!values.lastSignedIn) {
-      values.lastSignedIn = new Date();
-    }
-
-    if (Object.keys(updateSet).length === 0) {
-      updateSet.lastSignedIn = new Date();
-    }
-
-    await db.insert(users).values(values).onDuplicateKeyUpdate({
-      set: updateSet,
-    });
-  } catch (error) {
-    console.error("[Database] Failed to upsert user:", error);
-    throw error;
-  }
-}
+// ============================================================
+// User helpers
+// ============================================================
 
 export async function getUserByOpenId(openId: string) {
-  const db = await getDb();
-  if (!db) {
-    console.warn("[Database] Cannot get user: database not available");
-    return undefined;
-  }
-
-  const result = await db.select().from(users).where(eq(users.openId, openId)).limit(1);
-
-  return result.length > 0 ? result[0] : undefined;
+  const [user] = await db.select().from(schema.users).where(eq(schema.users.openId, openId));
+  return user;
 }
 
-// TODO: add feature queries here as your schema grows.
+export async function createUser(data: schema.InsertUser) {
+  const [result] = await db.insert(schema.users).values(data);
+  return result;
+}
+
+export async function updateUserLastSignIn(openId: string) {
+  await db
+    .update(schema.users)
+    .set({ lastSignedIn: new Date() })
+    .where(eq(schema.users.openId, openId));
+}
+
+export async function upsertUser(data: schema.InsertUser) {
+  const existing = await getUserByOpenId(data.openId);
+  if (existing) {
+    await db
+      .update(schema.users)
+      .set({ ...data, lastSignedIn: new Date() })
+      .where(eq(schema.users.openId, data.openId));
+    return existing;
+  } else {
+    return createUser(data);
+  }
+}
+
+// ============================================================
+// Inquiry helpers
+// ============================================================
+
+/**
+ * Create a new inquiry from contact form submission
+ */
+export async function createInquiry(data: schema.InsertInquiry) {
+  const [result] = await db.insert(schema.inquiries).values(data);
+  return result;
+}
+
+/**
+ * Get all inquiries (admin view)
+ * Returns inquiries ordered by creation date (newest first)
+ */
+export async function getAllInquiries() {
+  return db.select().from(schema.inquiries).orderBy(desc(schema.inquiries.createdAt));
+}
+
+/**
+ * Get inquiry by ID
+ */
+export async function getInquiryById(id: number) {
+  const [inquiry] = await db.select().from(schema.inquiries).where(eq(schema.inquiries.id, id));
+  return inquiry;
+}
+
+/**
+ * Update inquiry status
+ */
+export async function updateInquiryStatus(id: number, status: "new" | "contacted" | "quoted" | "closed") {
+  await db
+    .update(schema.inquiries)
+    .set({ status, updatedAt: new Date() })
+    .where(eq(schema.inquiries.id, id));
+}
+
+/**
+ * Mark inquiry as read
+ */
+export async function markInquiryAsRead(id: number) {
+  await db
+    .update(schema.inquiries)
+    .set({ isRead: true, updatedAt: new Date() })
+    .where(eq(schema.inquiries.id, id));
+}
+
+/**
+ * Get unread inquiries count
+ */
+export async function getUnreadInquiriesCount() {
+  const result = await db
+    .select()
+    .from(schema.inquiries)
+    .where(eq(schema.inquiries.isRead, false));
+  return result.length;
+}
