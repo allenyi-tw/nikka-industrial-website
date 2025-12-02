@@ -40,9 +40,8 @@
 - [x] 单元测试（vitest - 14 tests passed）
 
 ### 部署准备
-- [ ] 创建checkpoint
-- [ ] Kinsta部署文档
-- [ ] 环境变量配置指南
+- [x] 创建checkpoint
+- [ ] Kinsta部署指南
 - [ ] 域名配置说明
 
 ## Phase 2 (Future) - 多语言扩展与高级功能
